@@ -113,24 +113,62 @@ fn parse_input<R: BufRead>(reader: &mut R) -> Result<Vec<Grid>> {
 fn get_deltas() -> Vec<(isize, isize)> {
     vec![(0, 1), (-1, 0), (1, 0), (0, -1)]
 }
-fn find_shortest_path_for_robots(
-    robot: &[Position],
-    paths: &[Position],
+fn find_shortest_paths_bfs(
+    robot: &Position,
+    available_paths: &HashSet<Position>,
     shelters: &[Position],
 ) -> Option<usize> {
-    let available: HashSet<Position> = robot.iter().chain(paths).chain(shelters).copied().collect();
+    let mut queue = VecDeque::new();
+    let mut visited = HashSet::new();
+
+    let start = robot;
+
+    if shelters.contains(robot) {
+        return Some(0);
+    }
+
+    queue.push_back((*start, 0));
+    visited.insert(*start);
+
+    while let Some(((x, y), length)) = queue.pop_front() {
+        for (dx, dy) in get_deltas() {
+            let new_position = (x.strict_add_signed(dx), y.strict_add_signed(dy));
+            if !available_paths.contains(&new_position) {
+                continue;
+            }
+
+            if visited.contains(&new_position) {
+                continue;
+            }
+            if shelters.contains(&new_position) {
+                return Some(length + 1);
+            }
+            queue.push_back((new_position, length + 1));
+            visited.insert(new_position);
+        }
+    }
+
+    None
+}
+fn find_shortest_path_for_robots(
+    robot: &[Position],
+    available: &HashSet<Position>,
+    shelters: &[Position],
+) -> Option<usize> {
+    let distances_map: HashMap<Position, usize> = available
+        .iter()
+        .map(|path| {
+            let distance = find_shortest_paths_bfs(path, &available, shelters);
+
+            (*path, distance.unwrap())
+        })
+        .collect();
 
     // Farthest robot from its nearest shelter: never overestimates the moves left.
     let h = |positions: &[Position]| -> usize {
         positions
             .iter()
-            .map(|&(x, y)| {
-                shelters
-                    .iter()
-                    .map(|&(sx, sy)| x.abs_diff(sx) + y.abs_diff(sy))
-                    .min()
-                    .unwrap_or(0)
-            })
+            .map(|pos| distances_map[pos])
             .max()
             .unwrap_or(0)
     };
@@ -168,13 +206,17 @@ fn find_shortest_path_for_robots(
 }
 
 fn find_shortest_path_for_grid(grid: &Grid) -> Option<usize> {
+    let available: HashSet<Position> = grid
+        .robots
+        .iter()
+        .chain(&grid.paths)
+        .chain(&grid.shelters)
+        .copied()
+        .collect();
+
     grid.robots
         .iter()
-        .map(|robot| {
-            let s = find_shortest_path_for_robots(&[*robot], &grid.paths, &grid.shelters);
-            println!("Found {:?}", s);
-            s
-        })
+        .map(|robot| find_shortest_path_for_robots(&[*robot], &available, &grid.shelters))
         .sum::<Option<usize>>()
 }
 fn find_shortest_path_for_gridp2(grid: &Grid) -> Option<usize> {
@@ -183,7 +225,13 @@ fn find_shortest_path_for_gridp2(grid: &Grid) -> Option<usize> {
         shelters,
         paths,
     } = grid;
-    find_shortest_path_for_robots(robots, paths, shelters)
+    let available: HashSet<Position> = robots
+        .iter()
+        .chain(paths)
+        .chain(shelters)
+        .copied()
+        .collect();
+    find_shortest_path_for_robots(robots, &available, shelters)
 }
 fn main() -> Result<()> {
     //region Part 1
@@ -218,16 +266,11 @@ fn main() -> Result<()> {
     fn part2<R: BufRead>(reader: R) -> Result<usize> {
         let mut reader = reader;
         let grids = parse_input(&mut reader)?;
-        println!("grids {}", grids.len());
         // let grid = grids[2].clone();
         // dbg!(find_shortest_path_for_gridp2(grid));
         let answer = grids
             .into_par_iter()
-            .map(|g| {
-                let s = find_shortest_path_for_gridp2(&g);
-                println!("Found {:?}", s);
-                s
-            })
+            .map(|g| find_shortest_path_for_gridp2(&g))
             .product::<Option<_>>()
             .ok_or_else(|| anyhow!("Failed to find shortest paths"))?;
         Ok(answer)
