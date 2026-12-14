@@ -6,7 +6,8 @@ use const_format::concatcp;
 use itertools::Itertools;
 use rayon::iter::IntoParallelIterator;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use std::collections::{HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 
@@ -72,8 +73,8 @@ type Position = (usize, usize);
 #[derive(Debug, Clone)]
 struct Grid {
     robots: Vec<Position>,
-    shelters: HashSet<Position>,
-    paths: HashSet<Position>,
+    shelters: Vec<Position>,
+    paths: Vec<Position>,
 }
 fn parse_input<R: BufRead>(reader: &mut R) -> Result<Vec<Grid>> {
     let mut buffer = String::new();
@@ -83,8 +84,8 @@ fn parse_input<R: BufRead>(reader: &mut R) -> Result<Vec<Grid>> {
 
     for region in buffer.replace("\r", "").split("\n\n") {
         let mut robots = Vec::new();
-        let mut shelters = HashSet::new();
-        let mut paths = HashSet::new();
+        let mut shelters = Vec::new();
+        let mut paths = Vec::new();
 
         for (row_idx, row) in region.split("\n").enumerate() {
             for (col_idx, ch) in row.chars().enumerate() {
@@ -92,10 +93,10 @@ fn parse_input<R: BufRead>(reader: &mut R) -> Result<Vec<Grid>> {
                 match ch {
                     '@' => robots.push(position),
                     'S' => {
-                        shelters.insert(position);
+                        shelters.push(position);
                     }
                     '.' => {
-                        paths.insert(position);
+                        paths.push(position);
                     }
                     _ => {}
                 };
@@ -113,39 +114,53 @@ fn get_deltas() -> Vec<(isize, isize)> {
     vec![(0, 1), (-1, 0), (1, 0), (0, -1)]
 }
 fn find_shortest_path_for_robots(
-    robot: Vec<Position>,
-    paths: &HashSet<Position>,
-    shelters: &HashSet<Position>,
+    robot: &[Position],
+    paths: &[Position],
+    shelters: &[Position],
 ) -> Option<usize> {
-    let mut queue = VecDeque::new();
-    let mut visited = HashSet::new();
-    let mut available_paths: HashSet<_> = paths.union(shelters).collect();
-    for pos in robot.iter() {
-        available_paths.insert(pos);
-    }
-    queue.push_back((robot.clone(), 0));
-    visited.insert(robot.clone());
+    let available: HashSet<Position> = robot.iter().chain(paths).chain(shelters).copied().collect();
 
-    while let Some((positions, length)) = queue.pop_front() {
+    // Farthest robot from its nearest shelter: never overestimates the moves left.
+    let h = |positions: &[Position]| -> usize {
+        positions
+            .iter()
+            .map(|&(x, y)| {
+                shelters
+                    .iter()
+                    .map(|&(sx, sy)| x.abs_diff(sx) + y.abs_diff(sy))
+                    .min()
+                    .unwrap_or(0)
+            })
+            .max()
+            .unwrap_or(0)
+    };
+
+    let start = robot.to_vec();
+    let mut best = HashMap::from([(start.clone(), 0)]);
+    let mut open = BinaryHeap::from([Reverse((h(&start), 0, start))]);
+
+    while let Some(Reverse((_, count, positions))) = open.pop() {
+        if positions.iter().all(|p| shelters.contains(p)) {
+            return Some(count);
+        }
+
         for (dx, dy) in get_deltas() {
-            let mut new_positions = Vec::new();
-            for (x, y) in &positions {
-                let new_position = (x.strict_add_signed(dx), y.strict_add_signed(dy));
-                if available_paths.contains(&new_position) {
-                    new_positions.push(new_position);
-                } else {
-                    new_positions.push((*x, *y));
-                }
-            }
+            let new_positions: Vec<Position> = positions
+                .iter()
+                .map(
+                    |&(x, y)| match (x.checked_add_signed(dx), y.checked_add_signed(dy)) {
+                        (Some(nx), Some(ny)) if available.contains(&(nx, ny)) => (nx, ny),
+                        _ => (x, y),
+                    },
+                )
+                .collect();
 
-            if visited.contains(&new_positions) {
-                continue;
+            let new_count = count + 1;
+            if best.get(&new_positions).is_none_or(|&old| new_count < old) {
+                best.insert(new_positions.clone(), new_count);
+                let priority = new_count + h(&new_positions);
+                open.push(Reverse((priority, new_count, new_positions)));
             }
-            if new_positions.iter().all(|pos| shelters.contains(pos)) {
-                return Some(length + 1);
-            }
-            queue.push_back((new_positions.clone(), length + 1));
-            visited.insert(new_positions);
         }
     }
 
@@ -156,19 +171,19 @@ fn find_shortest_path_for_grid(grid: &Grid) -> Option<usize> {
     grid.robots
         .iter()
         .map(|robot| {
-            let s = find_shortest_path_for_robots(vec![*robot], &grid.paths, &grid.shelters);
+            let s = find_shortest_path_for_robots(&[*robot], &grid.paths, &grid.shelters);
             println!("Found {:?}", s);
             s
         })
         .sum::<Option<usize>>()
 }
-fn find_shortest_path_for_gridp2(grid: Grid) -> Option<usize> {
+fn find_shortest_path_for_gridp2(grid: &Grid) -> Option<usize> {
     let Grid {
         robots,
         shelters,
         paths,
     } = grid;
-    find_shortest_path_for_robots(robots, &paths, &shelters)
+    find_shortest_path_for_robots(robots, paths, shelters)
 }
 fn main() -> Result<()> {
     //region Part 1
@@ -178,7 +193,6 @@ fn main() -> Result<()> {
         // TODO: Solve Part 1 of the puzzle
         let mut reader = reader;
         let grids = parse_input(&mut reader)?;
-        println!("grids {}", grids.len());
         let answer = grids
             .par_iter()
             .map(|g| {
@@ -210,7 +224,7 @@ fn main() -> Result<()> {
         let answer = grids
             .into_par_iter()
             .map(|g| {
-                let s = find_shortest_path_for_gridp2(g);
+                let s = find_shortest_path_for_gridp2(&g);
                 println!("Found {:?}", s);
                 s
             })
